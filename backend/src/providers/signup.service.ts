@@ -54,18 +54,28 @@ export class SignupService {
         try {
             // Current Embedded Signup business-token exchange uses only app ID,
             // app secret and code. The SDK owns its dynamic popup relay URI.
-            const url = new URL(`https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION}/oauth/access_token`);
-            url.search = new URLSearchParams({
-                client_id: process.env.WHATSAPP_APP_ID!,
-                client_secret: process.env.WHATSAPP_APP_SECRET!,
-                code: d.code
-            }).toString();
-            const response = await fetch(url, {
-                method: "GET",
-                signal: AbortSignal.timeout(20000)
-            });
-            const data = await response.json().catch(() => null);
-            const token = data?.access_token;
+            // Meta validates redirect_uri against the one the JS SDK used internally.
+            // Depending on app/login-variation, codes validate with the parameter
+            // omitted or sent empty, so try both (a rejected code is not consumed).
+            let response!: Response, data: any = null, token: unknown;
+            for (const variant of [false, true]) {
+                const url = new URL(`https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION}/oauth/access_token`);
+                const params: Record<string, string> = {
+                    client_id: process.env.WHATSAPP_APP_ID!,
+                    client_secret: process.env.WHATSAPP_APP_SECRET!,
+                    code: d.code
+                };
+                if (variant) params.redirect_uri = "";
+                url.search = new URLSearchParams(params).toString();
+                response = await fetch(url, {
+                    method: "GET",
+                    signal: AbortSignal.timeout(20000)
+                });
+                data = await response.json().catch(() => null);
+                token = data?.access_token;
+                if (response.ok && token) break;
+                if (data?.error?.error_subcode !== 36008) break;
+            }
             requireThat(response.ok && typeof token === "string" && token, signupExchangeError(data, response.status, [
                 process.env.WHATSAPP_APP_SECRET || "", d.code, typeof token === "string" ? token : ""
             ]));

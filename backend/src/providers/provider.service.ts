@@ -165,7 +165,7 @@ export class ProviderService implements OnModuleInit, OnModuleDestroy {
             }).orderBy("id", "desc").limit(10).select("id", "provider", "status", "error_code", "created_at")
         };
     }
-    async graph(token: string, method: string, path: string, body: Row = {}): Promise<Row> {
+    async graph(token: string, method: string, path: string, body: Row = {}, diagnose = false): Promise<Row> {
         requireThat(/^v\d+\.0$/.test(process.env.WHATSAPP_GRAPH_VERSION || ""), "Configure WHATSAPP_GRAPH_VERSION on the server.");
         const url = new URL(`https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION}/${path}`);
         if (method === "GET")
@@ -186,8 +186,17 @@ export class ProviderService implements OnModuleInit, OnModuleDestroy {
         catch {
             throw new ProviderError("WhatsApp request outcome unknown. Check Meta before resending.");
         }
-        if (!response.ok)
-            throw new ProviderError(`WhatsApp rejected the request (HTTP ${response.status}).`, response.status);
+        if (!response.ok) {
+            // Surface Meta's own diagnostic fields (never the raw body) so setup problems are fixable.
+            const err = diagnose ? (await response.json().catch(() => null))?.error : null;
+            const details = err && typeof err === "object" ? [
+                typeof err.message === "string" ? err.message : "",
+                typeof err.code === "number" ? `code: ${err.code}` : "",
+                typeof err.error_subcode === "number" ? `subcode: ${err.error_subcode}` : "",
+                typeof err.fbtrace_id === "string" ? `trace: ${err.fbtrace_id}` : ""
+            ].filter(Boolean).join("; ").split(token).join("[redacted]").slice(0, 500) : "";
+            throw new ProviderError(`WhatsApp rejected the request (HTTP ${response.status})${details ? `: ${details}` : ""}.`, response.status);
+        }
         return response.json();
     }
     async connect(id: number, d: Row) {
@@ -195,12 +204,12 @@ export class ProviderService implements OnModuleInit, OnModuleDestroy {
         requireThat(d.app_secret || (process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_VERIFY_TOKEN), "Configure the Meta app secret and webhook verify token first.");
         const phone = await this.graph(d.access_token, "GET", d.phone_number_id, {
             fields: "id,display_phone_number"
-        });
+        }, true);
         if (d.waba_id) {
             const list = await this.graph(d.access_token, "GET", `${d.waba_id}/phone_numbers`, {
                 fields: "id",
                 limit: 100
-            });
+            }, true);
             requireThat(list.data?.some((p: Row) => p.id === d.phone_number_id), "Phone does not belong to this WhatsApp Business Account (first 100 phones).");
         }
         requireThat(phone.id === d.phone_number_id && phone.display_phone_number, "Could not verify the WhatsApp phone number.");
